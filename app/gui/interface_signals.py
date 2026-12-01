@@ -14874,6 +14874,9 @@ class InterfaceSignals():
         character_avatar = character_info.get("character_avatar")
 
         try:
+            voice_bridge = getattr(self, "discord_voice_bridge", None)
+            if voice_bridge:
+                voice_bridge.generation_started()
             if discord_context or discord_user_name:
                 author_display = discord_user_name or (discord_context.author.display_name if discord_context else "Discord User")
                 author_username = discord_context.author.name if (discord_context and hasattr(discord_context, "author")) else author_display
@@ -15319,6 +15322,11 @@ class InterfaceSignals():
             
             self.ui.pushButton_stop_generation.hide()
             self.ui.pushButton_send_message.show()
+
+        finally:
+            voice_bridge = getattr(self, "discord_voice_bridge", None)
+            if voice_bridge:
+                voice_bridge.generation_finished()
 
     async def regenerate_message(self, conversation_method, character_name, message_id):
         """

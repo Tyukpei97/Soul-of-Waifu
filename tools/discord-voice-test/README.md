@@ -1,0 +1,203 @@
+# Тест приёма голоса из Discord
+
+Тест на `discord.js` и `@discordjs/voice`: самостоятельный запуск или передача
+реплик в существующий чат SOW с параметром `-Sow`. Текстовый Discord-бот не меняется.
+
+## Локальная конфигурация
+
+Все команды ниже выполняются из корня репозитория. Создайте локальный
+`config.json` из шаблона, если рабочего файла ещё нет:
+
+```powershell
+if (-not (Test-Path '.\tools\discord-voice-test\config.json')) {
+    Copy-Item '.\tools\discord-voice-test\config.example.json' '.\tools\discord-voice-test\config.json'
+}
+```
+
+В `config.json` замените `voiceChannelId` на ID нужного голосового канала,
+а `allowedUserIds` — на два разных ID участников. Все ID должны быть строками
+из 17–20 цифр. Значения в `config.example.json` вымышленные.
+Рабочий `config.json` игнорируется Git; в коммит входит только шаблон.
+Токен в конфигурацию не добавляйте: он передаётся через `DISCORD_BOT_TOKEN`.
+
+Скрипт входит в этот канал с `selfDeaf: false`, `selfMute: true`,
+`daveEncryption: true`. Подписки на звук создаются только для двух указанных ID,
+когда участник и бот находятся в заданном канале. При перемещении бота в другой
+канал, исключении или разрыве голосового подключения скрипт завершается.
+Команд для смены канала и обработчиков текстовых сообщений нет.
+
+## Запуск в PowerShell
+
+Укажите существующий Python с установленными Faster-Whisper, NumPy и SciPy
+(для тестов моста также нужны PyQt6 и aiohttp). Пути Python по умолчанию нет:
+используйте `-PythonPath` или переменную `SOW_PYTHON`.
+
+```powershell
+$pythonPath = 'C:\Path\To\Python\python.exe' # замените на путь к своему Python
+```
+
+Токен вводится скрыто и передаётся только через переменную окружения процесса;
+файл с токеном создавать не нужно.
+
+```powershell
+$env:DISCORD_BOT_TOKEN = [System.Net.NetworkCredential]::new('', (Read-Host 'Discord bot token' -AsSecureString)).Password
+powershell.exe -NoProfile -ExecutionPolicy Bypass -File '.\tools\discord-voice-test\run.ps1' -PythonPath $pythonPath
+```
+
+Боту нужны права **View Channel** и **Connect** в указанном голосовом канале.
+Используются только intents `Guilds` и `GuildVoiceStates`; Message Content не нужен.
+Для остановки нажмите **Ctrl+C**.
+
+## Сквозной тест с SOW: ручной ответ NPC
+
+1. Откройте корень репозитория в VS Code и
+   запустите профиль **Soul of Waifu: main.py** через **F5**. Если SOW уже запущен,
+   перезапустите отладку: в профили добавлен `SOW_DISCORD_VOICE_BRIDGE=1`.
+2. В **Models Hub → My models** запустите нужную локальную модель и дождитесь
+   готовности. Используется штатный Local LLM сервер SOW (`127.0.0.1:48596`).
+3. Откройте обычный чат нужного NPC с провайдером **Local LLM**. Для этого теста
+   используется обычный чат персонажа, без Soul Stage и автоматического voice/call-режима.
+4. В отдельном PowerShell запустите адаптер:
+
+   ```powershell
+   $env:DISCORD_BOT_TOKEN = [System.Net.NetworkCredential]::new('', (Read-Host 'Discord bot token' -AsSecureString)).Password
+   powershell.exe -NoProfile -ExecutionPolicy Bypass -File '.\tools\discord-voice-test\run.ps1' -PythonPath $pythonPath -Sow
+   ```
+
+5. Произнесите реплики в указанном голосовом канале с двух разрешённых аккаунтов.
+   После паузы и распознавания в поле ввода SOW появятся отдельные строки
+   `Discord ID → текст`. Уже набранный текст мастера сохраняется.
+6. Мастер проверяет/редактирует черновик, при необходимости дописывает инструкции
+   и нажимает существующую кнопку **Отправить** (или Enter). Только это действие
+   отправляет черновик выбранному NPC через существующий чат и запускает его ответ
+   на локальной модели. До отправки реплики находятся в черновике, а не в истории.
+
+Отдельного переключателя Manual в обычном чате нет: применён ручной запуск
+существующей отправкой сообщения. Мост не нажимает кнопки, не вызывает генерацию
+и не возвращает ответ в Discord. Во время генерации новые завершённые реплики
+ожидают освобождения чата (до 180 секунд), чтобы штатная очистка поля ввода
+не стёрла следующий черновик. Очередь доставки ограничена 64 репликами.
+
+Адаптер привязывается к выбранным NPC и чату при старте. Перед сменой NPC/чата
+или перезапуском SOW остановите адаптер и запустите его снова. Ошибка доставки
+выводится в терминал; текст также остаётся в терминальном выводе.
+
+Мост SOW слушает только `127.0.0.1` на свободном порту, проверяет канал и
+allowlist повторно. Для локального соединения создаётся отдельный случайный ключ
+в `.runtime-cache/discord-voice-bridge.json`; Discord-токен для этого не используется.
+Без переменной `SOW_DISCORD_VOICE_BRIDGE=1` при запуске SOW мост не включается.
+
+Для проверки SOW без подключения к Discord можно выполнить:
+
+```powershell
+powershell.exe -NoProfile -ExecutionPolicy Bypass -File '.\tools\discord-voice-test\run.ps1' -PythonPath $pythonPath -Test -Sow
+```
+
+Эта команда проверяет ограничения, создаёт две синтетические реплики в памяти,
+распознаёт их и добавляет в черновик уже открытого чата SOW. ID для подключения
+к SOW загружаются из локального `config.json`, а не из тестовых фикстур. Токен не нужен.
+После неё мастер сам нажимает **Отправить** для проверки ответа NPC.
+
+Результат в stdout:
+
+```text
+222222222222222222 → Пример распознанной реплики.
+333333333333333333 → Ответ второго участника.
+```
+
+Служебные сообщения идут в stderr. Пустая речь не выводится. Токен не выводится,
+не читается из конфигурации SOW и не передаётся процессу распознавания.
+
+## Обработка аудио
+
+Каждый участник получает отдельный Opus-декодер и буфер PCM16, 48 кГц, stereo.
+Реплика завершается после 800 мс тишины; непрерывная речь делится на части по
+20 секунд. Фрагменты короче 250 мс отбрасываются.
+
+Один постоянный Python-процесс обрабатывает реплики последовательно. Stereo
+усредняется до mono и пересчитывается с 48 до 16 кГц через `scipy.signal.resample_poly`.
+Faster-Whisper вызывается с `device="cpu"`, `compute_type="int8"`, VAD и
+`condition_on_previous_text=False`, чтобы контекст разных реплик не смешивался.
+CTranslate2 сообщает этот режим CPU как `int8_float32`.
+
+Аудио передаётся по stdin в двоичных кадрах, хранится в RAM и не записывается
+в WAV, OGG, временные файлы или логи. Ошибки дешифрования/Opus приводят к
+отбрасыванию текущей реплики. Очередь ограничена восемью репликами вместе с
+обрабатываемой; при переполнении новая реплика отбрасывается с сообщением в stderr.
+
+## Локальные зависимости
+
+Установлены в папке этого теста; глобальный PATH не изменён:
+
+| Компонент | Версия |
+| --- | --- |
+| Переносимый Node.js | 24.23.0 |
+| discord.js | 14.28.1 |
+| @discordjs/voice | 0.19.2 |
+| @snazzah/davey | 0.1.12 |
+| opusscript | 0.1.1 |
+| Faster-Whisper в существующем Python | 1.2.1 |
+| CTranslate2 в существующем Python | 4.9.1 |
+| NumPy / SciPy | 1.26.4 / 1.13.1 |
+
+Node.js скачан с `nodejs.org`; SHA-256 архива проверен по официальному
+`SHASUMS256.txt`. Версии npm зафиксированы в `package-lock.json`.
+Некоторые зависимости выводят свою внутреннюю версию opusscript как `0.0.8`;
+версия установленного npm-артефакта в lock-файле — `0.1.1`.
+FFmpeg и нативный компилятор для этого звукового тракта не нужны.
+
+Путь Python можно также передать через окружение:
+
+```powershell
+$env:SOW_PYTHON = $pythonPath
+powershell.exe -NoProfile -ExecutionPolicy Bypass -File '.\tools\discord-voice-test\run.ps1' -Test
+```
+
+Модель `small` берётся только из существующего локального кэша:
+`.runtime-cache\huggingface\hub\models--Systran--faster-whisper-small`.
+Скачивание модели запрещено (`local_files_only=True`, `HF_HUB_OFFLINE=1`).
+Также проверяется стандартный кэш Hugging Face и кэш из `HF_HOME`.
+При переносе окружения можно передать `-PythonPath` и `-ModelPath` (папку
+локальной модели с `model.bin`, `config.json`, `tokenizer.json`). Язык по умолчанию
+определяется автоматически; для русского можно добавить `-Language ru`.
+
+Если npm-зависимости удалены, восстановление из lock-файла:
+
+```powershell
+$nodeDirectory = Join-Path $PWD 'tools\discord-voice-test\.runtime\node-v24.23.0-win-x64'
+& "$nodeDirectory\node.exe" "$nodeDirectory\node_modules\npm\bin\npm-cli.js" ci --prefix '.\tools\discord-voice-test' --no-fund --no-audit
+```
+
+Если переносимого Node.js нет, `run.ps1` использует системный `node.exe`;
+для зафиксированного `@discordjs/voice` требуется Node.js >=22.12.
+
+## Проверки без Discord
+
+Токен не нужен. Проверяются загрузка нативного DAVE, создание MLS key package,
+Opus encode/decode, загрузка локальной модели CPU/INT8 и передача тишины в Whisper:
+
+```powershell
+powershell.exe -NoProfile -ExecutionPolicy Bypass -File '.\tools\discord-voice-test\run.ps1' -PythonPath $pythonPath -Check
+```
+
+Тесты ограничений по ID/каналу, разделения реплик и размеров буфера, локального
+HTTP-моста и отсутствия автоматической генерации, а также
+полный тест двух синтетических реплик через Windows Speech → Opus → PCM →
+настоящий Faster-Whisper (без аудиофайлов):
+
+```powershell
+powershell.exe -NoProfile -ExecutionPolicy Bypass -File '.\tools\discord-voice-test\run.ps1' -PythonPath $pythonPath -Test
+```
+
+Обычный `-Test` использует вымышленные ID и не зависит от рабочего `config.json`.
+Модульные тесты также не используют локальный allowlist. Тестовый вывод обозначает
+говорящих как `Speaker 1` и `Speaker 2`, без печати их ID.
+
+Локальные проверки не подтверждают живое DAVE-согласование с сервером Discord.
+Для него нужны действительный токен, права бота и участники в голосовом канале.
+Разработчики `@discordjs/voice` предупреждают, что приём аудио не документирован
+Discord и стабильность его поддержки не гарантируется.
+
+Источники: [@discordjs/voice 0.19.2](https://github.com/discordjs/discord.js/blob/main/packages/voice/CHANGELOG.md),
+[параметры DAVE](https://discord.js.org/docs/packages/voice/0.19.2/CreateVoiceConnectionOptions%3AInterface),
+[Faster-Whisper](https://github.com/SYSTRAN/faster-whisper).

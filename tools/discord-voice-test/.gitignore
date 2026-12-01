@@ -1,0 +1,5 @@
+node_modules/
+.runtime/
+.env
+config.json
+__pycache__/

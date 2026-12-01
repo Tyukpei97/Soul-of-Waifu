@@ -1,0 +1,18 @@
+{
+  "name": "sow-discord-voice-test",
+  "version": "1.0.0",
+  "private": true,
+  "type": "module",
+  "engines": { "node": ">=22.12.0" },
+  "scripts": {
+    "start": "node receive.mjs",
+    "check": "node receive.mjs --check",
+    "test": "node --test test/core.test.mjs test/sow_sink.test.mjs"
+  },
+  "dependencies": {
+    "@discordjs/voice": "0.19.2",
+    "@snazzah/davey": "0.1.12",
+    "discord.js": "14.28.1",
+    "opusscript": "0.1.1"
+  }
+}

@@ -176,6 +176,10 @@ class MainWindow(QMainWindow):
 
     async def startup_sequence(self):
         await self.interface_signals.set_main_tab()
+        if os.environ.get("SOW_DISCORD_VOICE_BRIDGE") == "1":
+            from app.utils.discord_voice_bridge import DiscordVoiceBridge
+            self.discord_voice_bridge = DiscordVoiceBridge(self.interface_signals)
+            await self.discord_voice_bridge.start()
 
     def dragEnterEvent(self, event):
         if event.mimeData().hasUrls():
@@ -884,4 +888,9 @@ if __name__ == "__main__":
     
     asyncio.ensure_future(main_window.startup_sequence())
 
-    loop.run_forever()
+    try:
+        loop.run_forever()
+    finally:
+        bridge = getattr(main_window, "discord_voice_bridge", None)
+        if bridge:
+            loop.run_until_complete(bridge.close())
