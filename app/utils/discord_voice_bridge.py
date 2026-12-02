@@ -10,15 +10,19 @@ import sqlite3
 from aiohttp import web
 from PyQt6.QtGui import QTextCursor
 
+from app.utils.foundry_bridge import FoundryEventReceiver, FOUNDRY_EVENTS_PATH
+from app.utils.session_event_bus import SessionEventBus
 from app.utils.session_journal import (
-    SessionEvent, SessionJournal, TEST_CAMPAIGN_ID, TEST_SESSION_ID,
+    SessionEvent, SessionJournal,
 )
 
 logger = logging.getLogger("Discord Voice Bridge")
 
 
 class DiscordVoiceBridge:
-    def __init__(self, signals, discovery_path=None, journal_path=None):
+    def __init__(self, signals, discovery_path=None, journal_path=None, event_bus=None):
+        if event_bus is not None and journal_path is not None:
+            raise ValueError("Pass event_bus or journal_path, not both")
         self.signals = signals
         self.project = Path(__file__).resolve().parents[2]
         config = json.loads((self.project / "tools/discord-voice-test/config.json").read_text(encoding="utf-8"))
@@ -31,9 +35,13 @@ class DiscordVoiceBridge:
         ):
             raise ValueError("actorBindings must map Discord ID strings to nonempty Actor ID strings")
         self.discovery_path = Path(discovery_path or self.project / ".runtime-cache/discord-voice-bridge.json")
-        self.journal = SessionJournal(journal_path) if journal_path is not None else SessionJournal()
-        self.campaign_id = TEST_CAMPAIGN_ID
-        self.session_id = TEST_SESSION_ID
+        self.event_bus = event_bus if event_bus is not None else SessionEventBus(
+            SessionJournal(journal_path) if journal_path is not None else SessionJournal()
+        )
+        self.journal = self.event_bus.journal
+        self.foundry_receiver = FoundryEventReceiver(self.event_bus)
+        self.campaign_id = self.event_bus.campaign_id
+        self.session_id = self.event_bus.session_id
         self.token = secrets.token_urlsafe(32)
         self.runner = None
         self.busy = 0
@@ -64,10 +72,11 @@ class DiscordVoiceBridge:
                 raise web.HTTPUnauthorized()
             return await handler(request)
 
-        app = web.Application(client_max_size=24 * 1024, middlewares=[authenticate])
+        app = web.Application(client_max_size=24 * 1024, middlewares=[self.foundry_receiver.cors, authenticate])
         app.router.add_get("/status", self.status)
         app.router.add_post("/utterances", self.receive)
         app.router.add_get("/session-events", self.session_events)
+        app.router.add_post(FOUNDRY_EVENTS_PATH, self.foundry_receiver.receive)
         self.runner = web.AppRunner(app, access_log=None)
         await self.runner.setup()
         site = web.TCPSite(self.runner, "127.0.0.1", 0)
@@ -122,7 +131,7 @@ class DiscordVoiceBridge:
         except (ValueError, OverflowError):
             raise web.HTTPBadRequest(text="occurred_at must be an ISO 8601 speech capture time with timezone")
         try:
-            if self.journal.contains(event_id):
+            if self.event_bus.contains(event_id):
                 return web.json_response({"status": "duplicate", "event_id": event_id})
         except (sqlite3.Error, OSError):
             return self.journal_unavailable()
@@ -142,7 +151,7 @@ class DiscordVoiceBridge:
             payload={"discord_user_id": user_id, "text": text},
         )
         try:
-            if not self.journal.append(event):
+            if not self.event_bus.publish(event):
                 return web.json_response({"status": "duplicate", "event_id": event_id})
         except (sqlite3.Error, OSError):
             return self.journal_unavailable()

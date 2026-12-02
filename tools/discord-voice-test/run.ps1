@@ -27,7 +27,7 @@ if (-not (Test-Path -LiteralPath (Join-Path $PSScriptRoot 'node_modules\discord.
 }
 
 if ($Test) {
-    & $nodeExecutable --test (Join-Path $PSScriptRoot 'test\core.test.mjs') (Join-Path $PSScriptRoot 'test\sow_sink.test.mjs')
+    & $nodeExecutable --test (Join-Path $PSScriptRoot 'test\core.test.mjs') (Join-Path $PSScriptRoot 'test\sow_sink.test.mjs') (Join-Path $PSScriptRoot '..\foundry-sow-bridge\test\bridge.test.mjs')
     if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
     & $PythonPath -B (Join-Path $PSScriptRoot 'test\sow_bridge_test.py')
     if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }

@@ -110,8 +110,9 @@ powershell.exe -NoProfile -ExecutionPolicy Bypass -File '.\tools\discord-voice-t
 
 ## Журнал первой тестовой сессии
 
-При принятии реплики `DiscordVoiceBridge.receive` сохраняет `SessionEvent` в
-`.soul/session-journal.sqlite3`. Используется SQLite из стандартной библиотеки Python,
+При принятии реплики `DiscordVoiceBridge.receive` публикует `SessionEvent` в
+`SessionEventBus`. Обязательный первый подписчик — журнал `SessionJournal` — сохраняет
+событие в `.soul/session-journal.sqlite3`. Используется SQLite из стандартной библиотеки Python,
 без нового сервера и зависимостей. Файл находится среди данных SOW и игнорируется Git.
 На этом шаге фиксированы `campaign_id = "test-campaign"` и
 `session_id = "test-session"`; они сохраняются между запусками SOW.
@@ -175,6 +176,60 @@ $bridge = Get-Content '.\.runtime-cache\discord-voice-bridge.json' -Raw | Conver
 Invoke-RestMethod -Uri ($bridge.url + '/session-events') -Headers @{ Authorization = 'Bearer ' + $bridge.token } |
     ConvertTo-Json -Depth 10
 ```
+
+## Session Event Bus и тестовая смена сцены
+
+Для настоящих активаций сцен Foundry v14 используется модуль
+[`tools/foundry-sow-bridge`](../foundry-sow-bridge/README.md). Его маршрут
+`POST /foundry/events` проверяет тот же Bearer-токен и публикует событие в тот же
+экземпляр шины, что и Discord. Инструкция установки и настройки CORS находится
+в README модуля. `MockVttAdapter` ниже остаётся способом тестирования без Foundry.
+
+`app.utils.session_event_bus.SessionEventBus` обслуживает одну активную кампанию и
+сессию. Он принимает существующий `SessionEvent`, сначала фиксирует его в журнале,
+затем последовательно вызывает зарегистрированные через `subscribe(handler)` обработчики.
+Параметр `event_type="scene.changed"` ограничивает подписку одним типом события.
+На этом шаге обработчики синхронные и выполняются в текущем потоке; они предназначены
+для быстрой локальной обработки. LLM и STT через обработчики шины не запускаются.
+
+`publish(event)` возвращает `True` для нового события и `False` для дубля.
+Дедупликация опирается на уникальный ключ SQLite, поэтому действует и после
+перезапуска. Дубли не доставляются последующим подписчикам. Шина отклоняет события
+чужой кампании или сессии. Ошибка журнала передаётся адаптеру для повтора доставки;
+ошибка последующего подписчика логируется и не мешает остальным обработчикам или
+добавлению принятой реплики в ручной черновик. Автоматического повтора подписчиков нет.
+
+`MockVttAdapter` из `app.utils.mock_vtt_adapter` публикует одно событие
+`type="scene.changed"`, `source="mock_vtt"` с переходом `mock-tavern` → `mock-market`.
+В `payload` находятся `previous_scene_id`, `scene_id` и `scene_name`.
+Адаптер берёт кампанию и сессию у переданной шины. Чтобы использовать тот же экземпляр
+шины, что и мост Discord, передайте `voice_bridge.event_bus`:
+
+```python
+from app.utils.mock_vtt_adapter import MockVttAdapter
+
+mock_vtt = MockVttAdapter(voice_bridge.event_bus)
+mock_vtt.publish_scene_change()  # True при первой публикации
+mock_vtt.publish_scene_change()  # False: тот же event_id
+```
+
+Явный запуск тестового события из корня репозитория, без Discord и UI:
+
+```powershell
+& $pythonPath -B -m app.utils.mock_vtt_adapter
+& $pythonPath -B -m app.utils.session_journal
+```
+
+CLI создаёт отдельный экземпляр шины с теми же `test-campaign`, `test-session` и
+файлом SQLite, что у моста SOW. Поэтому в журнале одной сессии видны и Discord-реплики,
+и смена сцены. Повторный запуск mock-команды возвращает `status: "duplicate"`:
+тестовый ID `mock-vtt-scene-change-1` фиксирован. Для временной базы обеим командам
+можно передать `--database 'путь\journal.sqlite3'`. В коде адаптеру можно явно задать
+другой `event_id`. Mock-события при запуске SOW автоматически не создаются.
+
+Существующий `run.ps1 -PythonPath $pythonPath -Test` проверяет общий поток двух
+адаптеров, чтение обоих событий из SQLite, повторную доставку и перезапуск,
+сохранение черновика и отсутствие автоматической генерации.
 
 ## Обработка аудио
 

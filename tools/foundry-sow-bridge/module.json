@@ -1,0 +1,9 @@
+{
+  "id": "foundry-sow-bridge",
+  "title": "Foundry → SOW Bridge",
+  "description": "Send active scene changes from the GM client to the local SOW session journal.",
+  "version": "0.1.0",
+  "compatibility": { "minimum": "14", "verified": "14", "maximum": "14" },
+  "authors": [{ "name": "SOW GM Assistant" }],
+  "esmodules": ["scripts/module.mjs"]
+}
