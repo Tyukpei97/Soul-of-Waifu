@@ -47,3 +47,22 @@ test('cancelled and too-short utterances are discarded', () => {
   assert.equal(chunks.length, 0);
   assert.throws(() => audio.push(Buffer.alloc(3)));
 });
+
+test('capture time belongs to the first PCM packet and resets for each utterance', () => {
+  const chunks = [];
+  let time = '2026-12-01T15:00:00.000Z';
+  const audio = new UtteranceBuffer((pcm, capturedAt) => chunks.push(capturedAt),
+    { maxBytes: 16, minBytes: 4, now: () => time });
+  audio.push(Buffer.alloc(4));
+  time = '2026-12-01T15:00:02.000Z';
+  audio.push(Buffer.alloc(4));
+  audio.flush();
+  audio.push(Buffer.alloc(16)); // A full buffer is a separate utterance.
+  audio.push(Buffer.alloc(4));
+  audio.abort();
+  time = '2026-12-01T15:00:03.000Z';
+  audio.push(Buffer.alloc(4));
+  audio.flush();
+  assert.deepEqual(chunks, ['2026-12-01T15:00:00.000Z', '2026-12-01T15:00:02.000Z',
+    '2026-12-01T15:00:03.000Z']);
+});

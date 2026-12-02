@@ -69,11 +69,11 @@ function startCapture(guild, userId) {
   const stream = connection.receiver.subscribe(userId, {
     end: { behavior: EndBehaviorType.AfterSilence, duration: 800 },
   });
-  const audio = new UtteranceBuffer((pcm) => {
+  const audio = new UtteranceBuffer((pcm, capturedAt) => {
     whisper.transcribe(userId, pcm).then(async (text) => {
       if (!stopping && text.trim()) {
         console.log(`${userId} → ${text.replace(/\s+/g, ' ').trim()}`);
-        if (sowSink) await sowSink.send(userId, text);
+        if (sowSink) await sowSink.send(userId, text, capturedAt);
       }
     }).catch((error) => { if (!stopping) log(`[${userId}] ${error.message}`); });
   });

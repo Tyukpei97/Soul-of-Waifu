@@ -66,7 +66,10 @@ function speech(text) {
   return Buffer.concat(decoded);
 }
 
+const capturedAt = [];
+capturedAt.push(new Date().toISOString());
 const first = speech('Hello. This is a Discord voice recognition test.');
+capturedAt.push(new Date().toISOString());
 const second = speech('The second speaker is testing a different sentence.');
 const bridge = new WhisperBridge({ python: args.python, modelPath: args['model-path'], language: 'en' });
 try {
@@ -86,7 +89,7 @@ try {
     try {
       const target = await sink.connect();
       for (let index = 0; index < results.length; index++) {
-        const delivery = await sink.send(config.allowedUserIds[index], results[index]);
+        const delivery = await sink.send(config.allowedUserIds[index], results[index], capturedAt[index]);
         assert.equal(delivery.status, 'draft');
         assert.equal(delivery.mode, 'Manual');
       }

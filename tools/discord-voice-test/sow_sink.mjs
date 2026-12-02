@@ -48,19 +48,23 @@ export class SowSink {
       ? await response.json() : { error: await response.text() };
     if (!response.ok) {
       const error = new Error(`SOW ${response.status}: ${body.error ?? 'request failed'}`);
-      error.retryable = response.status === 409 && body.retryable === true;
+      error.retryable = [409, 503].includes(response.status) && body.retryable === true;
       throw error;
     }
     return body;
   }
 
-  send(userId, text) {
+  send(userId, text, capturedAt) {
     if (this.closed || !this.target) return Promise.reject(new Error('SOW bridge is not connected.'));
     if (!this.config.allowedUserIds.includes(userId)) return Promise.reject(new Error('Speaker is not allowed.'));
+    if (typeof capturedAt !== 'string' || !Number.isFinite(Date.parse(capturedAt))) {
+      return Promise.reject(new Error('Speech capture time is required.'));
+    }
     if (this.queue.length + Number(this.sending) >= 64) return Promise.reject(new Error('SOW delivery queue is full.'));
     return new Promise((resolve, reject) => {
       this.queue.push({ resolve, reject, data: {
         event_id: randomUUID(), voice_channel_id: this.config.voiceChannelId,
+        occurred_at: capturedAt,
         discord_user_id: userId, text, character: this.target.character, chat_id: this.target.chat_id,
       } });
       this.pump();

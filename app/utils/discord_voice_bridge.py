@@ -2,29 +2,41 @@
 import json
 import logging
 import os
+from datetime import datetime, timezone
 from pathlib import Path
 import secrets
-from collections import deque
+import sqlite3
 
 from aiohttp import web
 from PyQt6.QtGui import QTextCursor
+
+from app.utils.session_journal import (
+    SessionEvent, SessionJournal, TEST_CAMPAIGN_ID, TEST_SESSION_ID,
+)
 
 logger = logging.getLogger("Discord Voice Bridge")
 
 
 class DiscordVoiceBridge:
-    def __init__(self, signals, discovery_path=None):
+    def __init__(self, signals, discovery_path=None, journal_path=None):
         self.signals = signals
         self.project = Path(__file__).resolve().parents[2]
         config = json.loads((self.project / "tools/discord-voice-test/config.json").read_text(encoding="utf-8"))
         self.channel_id = config["voiceChannelId"]
         self.allowed_users = frozenset(config["allowedUserIds"])
+        self.actor_bindings = config.get("actorBindings", {})
+        if not isinstance(self.actor_bindings, dict) or any(
+            not isinstance(user_id, str) or not isinstance(actor_id, str) or not actor_id.strip()
+            for user_id, actor_id in self.actor_bindings.items()
+        ):
+            raise ValueError("actorBindings must map Discord ID strings to nonempty Actor ID strings")
         self.discovery_path = Path(discovery_path or self.project / ".runtime-cache/discord-voice-bridge.json")
+        self.journal = SessionJournal(journal_path) if journal_path is not None else SessionJournal()
+        self.campaign_id = TEST_CAMPAIGN_ID
+        self.session_id = TEST_SESSION_ID
         self.token = secrets.token_urlsafe(32)
         self.runner = None
         self.busy = 0
-        self.seen = set()
-        self.seen_order = deque()
 
     def generation_started(self):
         self.busy += 1
@@ -55,6 +67,7 @@ class DiscordVoiceBridge:
         app = web.Application(client_max_size=24 * 1024, middlewares=[authenticate])
         app.router.add_get("/status", self.status)
         app.router.add_post("/utterances", self.receive)
+        app.router.add_get("/session-events", self.session_events)
         self.runner = web.AppRunner(app, access_log=None)
         await self.runner.setup()
         site = web.TCPSite(self.runner, "127.0.0.1", 0)
@@ -75,9 +88,16 @@ class DiscordVoiceBridge:
 
     async def status(self, request):
         return web.json_response({**self.target(), "voice_channel_id": self.channel_id,
-                                  "allowed_user_ids": sorted(self.allowed_users)})
+                                  "allowed_user_ids": sorted(self.allowed_users),
+                                  "campaign_id": self.campaign_id, "session_id": self.session_id})
+
+    async def session_events(self, request):
+        events = self.journal.read(self.campaign_id, self.session_id)
+        return web.json_response({"campaign_id": self.campaign_id, "session_id": self.session_id,
+                                  "events": [event.to_dict() for event in events]})
 
     async def receive(self, request):
+        received_at = datetime.now(timezone.utc).isoformat()
         try:
             data = await request.json()
         except (ValueError, UnicodeError):
@@ -91,8 +111,21 @@ class DiscordVoiceBridge:
             raise web.HTTPBadRequest(text="Invalid transcript")
         if not isinstance(event_id, str) or not 1 <= len(event_id) <= 80:
             raise web.HTTPBadRequest(text="Invalid event ID")
-        if event_id in self.seen:
-            return web.json_response({"status": "duplicate", "event_id": event_id})
+        occurred_at = data.get("occurred_at")
+        try:
+            if not isinstance(occurred_at, str):
+                raise ValueError()
+            captured = datetime.fromisoformat(occurred_at.replace("Z", "+00:00"))
+            if captured.utcoffset() is None:
+                raise ValueError()
+            occurred_at = captured.astimezone(timezone.utc).isoformat()
+        except (ValueError, OverflowError):
+            raise web.HTTPBadRequest(text="occurred_at must be an ISO 8601 speech capture time with timezone")
+        try:
+            if self.journal.contains(event_id):
+                return web.json_response({"status": "duplicate", "event_id": event_id})
+        except (sqlite3.Error, OSError):
+            return self.journal_unavailable()
         target = self.target()
         if data.get("character") != target["character"] or data.get("chat_id") != target["chat_id"]:
             raise web.HTTPConflict(text="The selected NPC or chat changed. Restart the adapter for the new target.")
@@ -102,15 +135,27 @@ class DiscordVoiceBridge:
         line = f"{user_id} → {' '.join(text.split())}"
         if len(editor.toPlainText()) + len(line) > 64000:
             raise web.HTTPConflict(text="Chat draft is full. Send or edit it before continuing.")
+        event = SessionEvent(
+            event_id=event_id, campaign_id=self.campaign_id, session_id=self.session_id,
+            type="speech.transcribed", source="discord_voice", occurred_at=occurred_at,
+            received_at=received_at, actor_id=self.actor_bindings.get(user_id),
+            payload={"discord_user_id": user_id, "text": text},
+        )
+        try:
+            if not self.journal.append(event):
+                return web.json_response({"status": "duplicate", "event_id": event_id})
+        except (sqlite3.Error, OSError):
+            return self.journal_unavailable()
         cursor = editor.textCursor()
         cursor.movePosition(QTextCursor.MoveOperation.End)
         cursor.insertText(("\n" if editor.toPlainText() else "") + line)
         # Do not emit Enter, click Send, add history or call handle_user_message here.
-        self.seen.add(event_id)
-        self.seen_order.append(event_id)
-        if len(self.seen_order) > 2048:
-            self.seen.remove(self.seen_order.popleft())
         return web.json_response({"status": "draft", "event_id": event_id, **target})
+
+    @staticmethod
+    def journal_unavailable():
+        logger.exception("Cannot persist the Discord speech event")
+        return web.json_response({"error": "journal_unavailable", "retryable": True}, status=503)
 
     async def close(self):
         if self.runner:
